@@ -261,3 +261,6 @@ $_['text_vin_parts_need'] = 'Tell us which parts you need.';
 $_['text_vin_subject'] = '🔎 VIN request #%s';
 $_['text_vin_done'] = 'Thank you! Request received, we will call you back shortly.';
 $_['text_vin_where'] = 'Where to find the VIN: on the registration certificate, under the windscreen on the left or on the driver door pillar.';
+$_['text_meta_product'] = '%1$s — %2$s UAH, %3$s. Originals and alternatives, free VIN lookup, delivery across Ukraine.';
+$_['text_meta_in'] = 'in stock';
+$_['text_meta_order'] = 'on order, 1–2 days';

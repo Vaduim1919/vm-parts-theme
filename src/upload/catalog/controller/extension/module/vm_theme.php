@@ -244,7 +244,7 @@ class ControllerExtensionModuleVmTheme extends Controller {
 			$this->simpleFix($route, $data, $code);
 		}
 
-		if ($route === 'product/search') {
+		if ($route === 'product/search' && !self::$searchDone) {
 			$this->searchByOe($data);
 		}
 
@@ -254,6 +254,7 @@ class ControllerExtensionModuleVmTheme extends Controller {
 
 		switch ($route) {
 			case 'common/header':
+				$data['vm_noindex'] = $this->noindex();
 				$this->forceHttps();
 				$data['vm_home'] = $this->url->link('common/home');
 				$data['vm_vin_url'] = $this->url->link('extension/module/vm_theme/vin');
@@ -1062,7 +1063,7 @@ class ControllerExtensionModuleVmTheme extends Controller {
 	private function crosses($id, $node, $model) {
 		$out = array('ids' => array(), 'via' => array(), 'more' => 0, 'min' => null);
 		$id = (int)$id;
-		$cache_key = 'vm_cross.' . $id . '.' . (int)$this->config->get('config_store_id');
+		$cache_key = 'vm_cross2.' . $id . '.' . (int)$this->config->get('config_store_id');
 		$hit = $this->vmCacheGet($cache_key);
 
 		if (is_array($hit) && isset($hit['ids'])) {
@@ -1138,6 +1139,8 @@ class ControllerExtensionModuleVmTheme extends Controller {
 			}
 		}
 
+		$found = $this->crossSameType($id, $found);
+
 		if ($found) {
 			$in = implode(',', array_keys($found));
 			// sellable now: own stock first, then supplier stock; cheaper first
@@ -1174,6 +1177,73 @@ class ControllerExtensionModuleVmTheme extends Controller {
 		$this->vmCacheSet($cache_key, $out);
 
 		return $out;
+	}
+
+	// OE numbers are shared across part types (a filter and a sensor can list the same engine code), so an
+	// OE-based match must be the same kind of part: same supplier node when both are known, otherwise a shared
+	// subcategory or the same leading word of the name ("Фільтр…", "Датчик…"). Supplier cross lists stay as they are.
+	private function crossSameType($id, $found) {
+		$check = array();
+
+		foreach ($found as $pid => $via) {
+			if ($via !== 'text_an_via_cross') {
+				$check[] = (int)$pid;
+			}
+		}
+
+		if (!$check) {
+			return $found;
+		}
+
+		$p = DB_PREFIX;
+		$all = array_merge(array((int)$id), $check);
+		$in = implode(',', $all);
+		$info = array();
+		$lang = (int)$this->config->get('config_language_id');
+
+		foreach ($this->db->query("SELECT product_id, name FROM `{$p}product_description` WHERE product_id IN (" . $in . ") AND language_id = '" . $lang . "'")->rows as $r) {
+			$w = preg_split('/[^\p{L}]+/u', mb_strtolower(html_entity_decode($r['name'], ENT_QUOTES, 'UTF-8'), 'UTF-8'), -1, PREG_SPLIT_NO_EMPTY);
+			$info[(int)$r['product_id']] = array('w' => $w ? mb_substr($w[0], 0, 5, 'UTF-8') : '', 'n' => '', 'c' => array());
+		}
+
+		if ($this->hasTable('vm_catalog_enrich')) {
+			foreach ($this->db->query("SELECT product_id, node FROM `{$p}vm_catalog_enrich` WHERE product_id IN (" . $in . ") AND node <> ''")->rows as $r) {
+				if (isset($info[(int)$r['product_id']])) {
+					$info[(int)$r['product_id']]['n'] = (string)$r['node'];
+				}
+			}
+		}
+
+		foreach ($this->db->query("SELECT p2c.product_id, p2c.category_id FROM `{$p}product_to_category` p2c JOIN `{$p}category` c ON (c.category_id = p2c.category_id AND c.parent_id > 0) WHERE p2c.product_id IN (" . $in . ")")->rows as $r) {
+			if (isset($info[(int)$r['product_id']])) {
+				$info[(int)$r['product_id']]['c'][(int)$r['category_id']] = true;
+			}
+		}
+
+		if (!isset($info[(int)$id])) {
+			return $found;
+		}
+
+		$me = $info[(int)$id];
+
+		foreach ($check as $pid) {
+			$o = isset($info[$pid]) ? $info[$pid] : null;
+			$ok = false;
+
+			if ($o) {
+				if ($me['n'] !== '' && $o['n'] !== '') {
+					$ok = $me['n'] === $o['n'];
+				} else {
+					$ok = ($me['c'] && array_intersect_key($me['c'], $o['c'])) || ($me['w'] !== '' && $me['w'] === $o['w']);
+				}
+			}
+
+			if (!$ok) {
+				unset($found[$pid]);
+			}
+		}
+
+		return $found;
 	}
 
 	private function productExtras(&$data) {
@@ -1331,7 +1401,7 @@ class ControllerExtensionModuleVmTheme extends Controller {
 		$p = DB_PREFIX;
 		$lang = (int)$this->config->get('config_language_id');
 		$store = (int)$this->config->get('config_store_id');
-		$key = mb_substr(mb_strtoupper(preg_replace('/[\s\-\.\/\\\\]+/u', '', $q), 'UTF-8'), 0, 64, 'UTF-8');
+		$key = preg_match('/\d/u', $q) ? self::searchKey($q) : mb_substr(mb_strtoupper(preg_replace('/[\s\-\.\/\\\\]+/u', '', $q), 'UTF-8'), 0, 64, 'UTF-8');
 		$ids = array();
 		$why = array();
 		$active = " AND p.status = '1' AND p.date_available <= NOW() AND p.product_id IN (SELECT p2s.product_id FROM `{$p}product_to_store` p2s WHERE p2s.store_id = '" . $store . "')";
@@ -1368,14 +1438,9 @@ class ControllerExtensionModuleVmTheme extends Controller {
 			}), 0, 5);
 
 			if ($words) {
-				$cond = array();
-
-				foreach ($words as $w) {
-					$cond[] = "pd.name LIKE '%" . $this->db->escape(addcslashes($w, '%_')) . "%'";
-				}
-
 				foreach ($this->db->query("SELECT p.product_id FROM `{$p}product_description` pd INNER JOIN `{$p}product` p ON (p.product_id = pd.product_id)
-					WHERE pd.language_id = '" . $lang . "' AND " . implode(' AND ', $cond) . $active . " ORDER BY p.quantity > 0 DESC, (p.image <> '') DESC LIMIT " . (8 - count($ids)))->rows as $r) {
+					LEFT JOIN `{$p}manufacturer` m ON (m.manufacturer_id = p.manufacturer_id)
+					WHERE pd.language_id = '" . $lang . "' AND " . $this->wordCond($words) . $active . " ORDER BY p.quantity > 0 DESC, (p.image <> '') DESC LIMIT " . (8 - count($ids)))->rows as $r) {
 					$ids[(int)$r['product_id']] = true;
 				}
 			}
@@ -3450,5 +3515,423 @@ class ControllerExtensionModuleVmTheme extends Controller {
 		$data['vm_ld'] = str_replace(array('<', '>'), array('<', '>'), json_encode($out, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 		$data['vm_lead_token'] = $this->leadToken();
 		$data['vm_quick_url'] = $this->url->link('extension/module/vm_theme/quick');
+	}
+
+	// ================================================================ search (1.9.1)
+	// The stock OpenCart search only does LIKE on the name and the exact model, so "170381" does not find
+	// "SACHS 170 381", "ADM-52349" finds nothing and "масляний фільтр" misses "Фільтр оливи".
+	// These before-events answer getProducts/getTotalProducts for the search page instead:
+	// article without spaces/dashes (and Cyrillic look-alike letters), OE numbers, article prefix,
+	// then words with stems and synonyms in the name, brand or code. Best matches and stock first.
+
+	private static $syn = array(
+		array('масл', 'олив', 'мастил'), array('палив', 'топлив', 'дизел'), array('повітр', 'воздуш'),
+		array('салон'), array('гальм', 'тормоз'), array('колод'), array('фільтр', 'фильтр'),
+		array('свіч', 'свеч'), array('ремен', 'ремін', 'ремн'), array('зчепл', 'сцепл'),
+		array('охолод', 'охлажд'), array('помп', 'водян'), array('підшипн', 'подшипн'),
+		array('склоочис', 'двірн', 'дворн', 'щітк', 'щетк'), array('ламп'), array('акумул', 'аккумул'),
+		array('стійк', 'стойк'), array('кермов', 'рульов'), array('шаров', 'кульов'), array('сайлент'),
+		array('амортиз'), array('грм', 'газорозпод'), array('опор'), array('пильн', 'пыльн', 'пильов'),
+		array('датч'), array('прокладк'), array('сальн'), array('термостат'), array('радіат', 'радиат'),
+		array('глушн', 'вихлоп', 'выхлоп'), array('стартер'), array('генерат'), array('котуш', 'катуш'),
+		array('форсун', 'інжект', 'инжект'), array('важіл', 'важел', 'рычаг'), array('тяг'), array('наконечн'),
+		array('диск'), array('барабан'), array('трос'), array('шрус', 'шарнір', 'шарнир'), array('пружин'),
+		array('стабіл', 'стабил'), array('втулк'), array('шланг', 'патруб'), array('кондиц'), array('дзеркал', 'зеркал'),
+		array('фар'), array('ліхтар', 'фонар')
+	);
+
+	private static function searchKey($s) {
+		// Cyrillic letters that look like Latin ones, typed by mistake in an article
+		$s = strtr(mb_strtoupper((string)$s, 'UTF-8'), array('А' => 'A', 'В' => 'B', 'Е' => 'E', 'К' => 'K', 'М' => 'M', 'Н' => 'H', 'О' => 'O', 'Р' => 'P', 'С' => 'C', 'Т' => 'T', 'Х' => 'X', 'І' => 'I', 'У' => 'Y'));
+
+		return self::partKey($s);
+	}
+
+	private static function wordVariants($w) {
+		$w = mb_strtolower($w, 'UTF-8');
+
+		foreach (self::$syn as $g) {
+			foreach ($g as $stem) {
+				if (mb_strpos($w, $stem, 0, 'UTF-8') === 0) {
+					return $g;
+				}
+			}
+		}
+
+		if (mb_strlen($w, 'UTF-8') > 4) {
+			$st = preg_replace('/(ого|ому|ими|ами|ові|ями|ях|ах|ий|ій|ой|ая|яя|ое|ее|ые|ие|ої|ей|ів|ов|ам|ям|і|и|а|я|у|ю|е|о|ь|й|ї|є)$/u', '', $w);
+
+			if (mb_strlen($st, 'UTF-8') >= 3) {
+				$w = $st;
+			}
+		}
+
+		return array($w);
+	}
+
+	// one AND-ed condition per word; each word may match the name, the brand or the code in any of its forms
+	private function wordCond($words) {
+		$and = array();
+
+		foreach ($words as $w) {
+			$or = array();
+
+			foreach (self::wordVariants($w) as $v) {
+				$e = $this->db->escape(addcslashes($v, '%_\\'));
+				$or[] = "pd.name LIKE '%" . $e . "%'";
+				$or[] = "m.name LIKE '" . $e . "%'";
+				$or[] = "p.model LIKE '" . $e . "%'";
+			}
+
+			$and[] = '(' . implode(' OR ', $or) . ')';
+		}
+
+		return implode(' AND ', $and);
+	}
+
+	// product_id => score for the query (no store/status filters yet)
+	private function searchScores($q) {
+		$p = DB_PREFIX;
+		$score = array();
+		$put = function ($rows, $sc) use (&$score) {
+			foreach ($rows as $r) {
+				$id = (int)$r['product_id'];
+
+				if (!isset($score[$id]) || $score[$id] < $sc) {
+					$score[$id] = $sc;
+				}
+			}
+		};
+		$tokens = array_values(array_filter(preg_split('/[\s,;]+/u', $q), 'strlen'));
+		$key = self::searchKey($q);
+		$has_item = $this->hasTable('vm_catalog_item');
+		$has_oe = $this->hasTable('vm_catalog_oe');
+		$artlike = function ($t) {
+			return preg_match('/\d/u', $t) && strlen(self::searchKey($t)) >= 3;
+		};
+
+		// 1. the whole query as an article / OE number ("170 381", "ADM-52349", "0 986 452 041")
+		if (strlen($key) >= 3 && preg_match('/\d/', $key)) {
+			$ek = $this->db->escape($key);
+
+			if ($has_item) {
+				$put($this->db->query("SELECT product_id FROM `{$p}vm_catalog_item` WHERE art_key = '" . $ek . "' LIMIT 200")->rows, 100);
+			}
+
+			$put($this->db->query("SELECT product_id FROM `{$p}product` WHERE model = '" . $this->db->escape($q) . "' OR sku = '" . $this->db->escape($q) . "' OR mpn = '" . $this->db->escape($q) . "' LIMIT 200")->rows, 100);
+
+			if ($has_oe && strlen($key) >= 4) {
+				// a number listed by hundreds of unrelated products is a broken feed value, not a cross
+				$oe_rows = $this->db->query("SELECT product_id FROM `{$p}vm_catalog_oe` WHERE oe_key = '" . $ek . "' LIMIT 151")->rows;
+
+				if (count($oe_rows) <= 150) {
+					$put($oe_rows, 70);
+				}
+			}
+
+			if ($has_item && strlen($key) >= 5) {
+				$put($this->db->query("SELECT product_id FROM `{$p}vm_catalog_item` WHERE art_key LIKE '" . $this->db->escape(addcslashes($key, '%_\\')) . "%' LIMIT 200")->rows, 50);
+			}
+		}
+
+		// 2. "bosch 0986452041", "фільтр 1109AY": an article token next to words
+		if (count($tokens) > 1 && $has_item) {
+			$words = array();
+			$arts = array();
+
+			foreach ($tokens as $t) {
+				if ($artlike($t)) {
+					$arts[] = "'" . $this->db->escape(self::searchKey($t)) . "'";
+				} else {
+					$words[] = $t;
+				}
+			}
+
+			if ($arts && $words) {
+				$put($this->db->query("SELECT DISTINCT i.product_id FROM `{$p}vm_catalog_item` i JOIN `{$p}product` p ON (p.product_id = i.product_id)
+					LEFT JOIN `{$p}product_description` pd ON (pd.product_id = p.product_id AND pd.language_id = '" . (int)$this->config->get('config_language_id') . "')
+					LEFT JOIN `{$p}manufacturer` m ON (m.manufacturer_id = p.manufacturer_id)
+					WHERE i.art_key IN (" . implode(',', $arts) . ") AND " . $this->wordCond($words) . " LIMIT 200")->rows, 95);
+				$put($this->db->query("SELECT product_id FROM `{$p}vm_catalog_item` WHERE art_key IN (" . implode(',', $arts) . ") LIMIT 200")->rows, 80);
+			}
+		}
+
+		// 3. words in the name / brand / code, with stems and synonyms. Only real words take part (tokens with
+		// digits are articles, handled above); a query that found its article is not padded with word matches.
+		$words = array_values(array_slice(array_filter($tokens, function ($t) {
+			return mb_strlen($t, 'UTF-8') >= 2 && !preg_match('/\d/u', $t);
+		}), 0, 6));
+
+		if ($words && max(array_merge(array(0), $score)) < 70) {
+			$lang = (int)$this->config->get('config_language_id');
+			$first = self::wordVariants($words[0]);
+			$starts = array();
+
+			foreach ($first as $v) {
+				$starts[] = "pd.name LIKE '" . $this->db->escape(addcslashes($v, '%_\\')) . "%'";
+			}
+
+			foreach ($this->db->query("SELECT p.product_id, (" . implode(' OR ', $starts) . ") AS st FROM `{$p}product` p
+				JOIN `{$p}product_description` pd ON (pd.product_id = p.product_id AND pd.language_id = '" . $lang . "')
+				LEFT JOIN `{$p}manufacturer` m ON (m.manufacturer_id = p.manufacturer_id)
+				WHERE p.status = '1' AND " . $this->wordCond($words) . " ORDER BY st DESC, p.quantity > 0 DESC LIMIT 3000")->rows as $r) {
+				$sc = $r['st'] ? 40 : 30;
+				$id = (int)$r['product_id'];
+
+				if (!isset($score[$id]) || $score[$id] < $sc) {
+					$score[$id] = $sc;
+				}
+			}
+		}
+
+		return $score;
+	}
+
+	// the ordered product ids for a search request, cached for 10 minutes
+	private function searchIds($args) {
+		$q = trim(html_entity_decode((string)(!empty($args['filter_name']) ? $args['filter_name'] : (!empty($args['filter_tag']) ? $args['filter_tag'] : '')), ENT_QUOTES, 'UTF-8'));
+
+		if ($q === '' || mb_strlen($q, 'UTF-8') > 100) {
+			return null;
+		}
+
+		$sort = isset($args['sort']) ? (string)$args['sort'] : '';
+		$order = (isset($args['order']) && strtoupper($args['order']) === 'DESC') ? 'DESC' : 'ASC';
+		$cat = !empty($args['filter_category_id']) ? (int)$args['filter_category_id'] : 0;
+		$sub = !empty($args['filter_sub_category']);
+		$ck = 'vm_search.' . md5(mb_strtolower($q, 'UTF-8') . '|' . $sort . '|' . $order . '|' . $cat . '|' . (int)$sub . '|' . (int)$this->config->get('config_store_id') . '|' . (int)$this->config->get('config_customer_group_id') . '|' . (int)$this->config->get('config_language_id'));
+		$hit = $this->vmCacheGet($ck, 600);
+
+		if (is_array($hit)) {
+			return $hit;
+		}
+
+		$score = $this->searchScores($q);
+		$ids = array();
+
+		if ($score) {
+			$p = DB_PREFIX;
+			$where = "p.product_id IN (" . implode(',', array_keys($score)) . ") AND p.status = '1' AND p.date_available <= NOW()
+				AND p.product_id IN (SELECT p2s.product_id FROM `{$p}product_to_store` p2s WHERE p2s.store_id = '" . (int)$this->config->get('config_store_id') . "')";
+
+			if ($cat) {
+				$where .= $sub ? " AND p.product_id IN (SELECT p2c.product_id FROM `{$p}product_to_category` p2c JOIN `{$p}category_path` cp ON (cp.category_id = p2c.category_id) WHERE cp.path_id = '" . $cat . "')"
+					: " AND p.product_id IN (SELECT p2c.product_id FROM `{$p}product_to_category` p2c WHERE p2c.category_id = '" . $cat . "')";
+			}
+
+			$rows = $this->db->query("SELECT p.product_id, p.quantity, p.model, pd.name,
+					COALESCE((SELECT ps.price FROM `{$p}product_special` ps WHERE ps.product_id = p.product_id AND ps.customer_group_id = '" . (int)$this->config->get('config_customer_group_id') . "' AND ((ps.date_start = '0000-00-00' OR ps.date_start < NOW()) AND (ps.date_end = '0000-00-00' OR ps.date_end > NOW())) ORDER BY ps.priority ASC, ps.price ASC LIMIT 1), p.price) AS price
+				FROM `{$p}product` p LEFT JOIN `{$p}product_description` pd ON (pd.product_id = p.product_id AND pd.language_id = '" . (int)$this->config->get('config_language_id') . "')
+				WHERE " . $where)->rows;
+
+			$dir = $order === 'DESC' ? -1 : 1;
+			usort($rows, function ($a, $b) use ($score, $sort, $dir) {
+				if ($sort === 'p.price') {
+					$c = (float)$a['price'] <=> (float)$b['price'];
+				} elseif ($sort === 'pd.name') {
+					$c = strcmp((string)$a['name'], (string)$b['name']);
+				} elseif ($sort === 'p.model') {
+					$c = strcmp((string)$a['model'], (string)$b['model']);
+				} else {
+					// relevance: best match, in stock, cheaper
+					$c = $score[(int)$b['product_id']] <=> $score[(int)$a['product_id']];
+
+					if (!$c) {
+						$c = ((int)$b['quantity'] > 0) <=> ((int)$a['quantity'] > 0);
+					}
+
+					if (!$c) {
+						$c = (float)$a['price'] <=> (float)$b['price'];
+					}
+
+					return $c;
+				}
+
+				return $c * $dir;
+			});
+
+			foreach ($rows as $r) {
+				$ids[] = (int)$r['product_id'];
+			}
+		}
+
+		$this->vmCacheSet($ck, $ids);
+
+		return $ids;
+	}
+
+	private function searchActive(&$args) {
+		return $this->active() && isset($this->request->get['route']) && $this->request->get['route'] === 'product/search'
+			&& is_array($args) && isset($args[0]) && is_array($args[0]) && (!empty($args[0]['filter_name']) || !empty($args[0]['filter_tag']));
+	}
+
+	// event: catalog/model/catalog/product/getTotalProducts/before
+	public function searchTotal(&$route, &$args) {
+		if (!$this->searchActive($args)) {
+			return null;
+		}
+
+		$ids = $this->searchIds($args[0]);
+
+		if ($ids === null) {
+			return null;
+		}
+
+		self::$searchDone = true;
+
+		return count($ids) ? count($ids) : null;
+	}
+
+	// event: catalog/model/catalog/product/getProducts/before
+	public function searchProducts(&$route, &$args) {
+		if (!$this->searchActive($args)) {
+			return null;
+		}
+
+		$ids = $this->searchIds($args[0]);
+
+		if (!$ids) {
+			return null;
+		}
+
+		self::$searchDone = true;
+		$start = max(0, (int)(isset($args[0]['start']) ? $args[0]['start'] : 0));
+		$limit = max(1, (int)(isset($args[0]['limit']) ? $args[0]['limit'] : 20));
+		$out = array();
+		$this->load->model('catalog/product');
+
+		foreach (array_slice($ids, $start, $limit) as $id) {
+			$row = $this->model_catalog_product->getProduct($id);
+
+			if ($row) {
+				$out[$id] = $row;
+			}
+		}
+
+		return $out ? $out : null;
+	}
+
+	private static $searchDone = false;
+
+	// ================================================================ Google (1.9.1)
+
+	// XML sitemap: index.php?route=extension/module/vm_theme/sitemap is the index, &part=... the files.
+	// Products go 10 000 per file; car landing pages (make, make+model) and categories in their own files.
+	public function sitemap() {
+		$p = DB_PREFIX;
+		$store = (int)$this->config->get('config_store_id');
+		$part = isset($this->request->get['part']) ? preg_replace('/[^a-z0-9]/', '', (string)$this->request->get['part']) : '';
+		$per = 10000;
+		$ck = 'vm_sitemap.' . $store . '.' . (int)$this->config->get('config_language_id') . '.' . (int)$this->config->get('config_seo_url') . '.' . ($part !== '' ? $part : 'index');
+		$xml = $this->vmCacheGet($ck, 43200);
+
+		if (!is_string($xml)) {
+			$active = "p.status = '1' AND p.date_available <= NOW() AND p.product_id IN (SELECT p2s.product_id FROM `{$p}product_to_store` p2s WHERE p2s.store_id = '" . $store . "')";
+			$loc = function ($u) {
+				return '<url><loc>' . htmlspecialchars(str_replace('&amp;', '&', $u), ENT_XML1, 'UTF-8') . '</loc></url>';
+			};
+			$body = array();
+
+			if ($part === '') {
+				$total = (int)$this->db->query("SELECT COUNT(*) AS n FROM `{$p}product` p WHERE " . $active)->row['n'];
+				$parts = array('pages');
+
+				for ($i = 1; $i <= max(1, (int)ceil($total / $per)); $i++) {
+					$parts[] = 'p' . $i;
+				}
+
+				if ($this->vmTablesExist()) {
+					$parts[] = 'cars';
+				}
+
+				foreach ($parts as $x) {
+					$body[] = '<sitemap><loc>' . htmlspecialchars(str_replace('&amp;', '&', $this->url->link('extension/module/vm_theme/sitemap', 'part=' . $x)), ENT_XML1, 'UTF-8') . '</loc></sitemap>';
+				}
+
+				$xml = '<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . implode('', $body) . '</sitemapindex>';
+			} else {
+				if ($part === 'pages') {
+					$body[] = $loc($this->url->link('common/home'));
+					$body[] = $loc($this->url->link('extension/module/vm_theme/vin'));
+
+					foreach ($this->db->query("SELECT c.category_id FROM `{$p}category` c JOIN `{$p}category_to_store` c2s ON (c2s.category_id = c.category_id AND c2s.store_id = '" . $store . "') WHERE c.status = '1' ORDER BY c.parent_id, c.sort_order")->rows as $r) {
+						$path = implode('_', array_column($this->db->query("SELECT path_id FROM `{$p}category_path` WHERE category_id = '" . (int)$r['category_id'] . "' ORDER BY level")->rows, 'path_id'));
+						$body[] = $loc($this->url->link('product/category', 'path=' . $path));
+					}
+
+					foreach ($this->db->query("SELECT m.manufacturer_id FROM `{$p}manufacturer` m JOIN `{$p}manufacturer_to_store` m2s ON (m2s.manufacturer_id = m.manufacturer_id AND m2s.store_id = '" . $store . "')")->rows as $r) {
+						$body[] = $loc($this->url->link('product/manufacturer/info', 'manufacturer_id=' . (int)$r['manufacturer_id']));
+					}
+
+					foreach ($this->db->query("SELECT i.information_id FROM `{$p}information` i JOIN `{$p}information_to_store` i2s ON (i2s.information_id = i.information_id AND i2s.store_id = '" . $store . "') WHERE i.status = '1'")->rows as $r) {
+						$body[] = $loc($this->url->link('information/information', 'information_id=' . (int)$r['information_id']));
+					}
+				} elseif ($part === 'cars') {
+					foreach ($this->carMakesData() as $mk) {
+						$body[] = $loc($this->url->link('extension/module/vm_theme/car', 'make_id=' . (int)$mk['id']));
+
+						foreach ($this->carModelsData($mk['id']) as $md) {
+							if (!empty($md['count'])) {
+								$body[] = $loc($this->url->link('extension/module/vm_theme/car', 'make_id=' . (int)$mk['id'] . '&model_id=' . (int)$md['id']));
+							}
+						}
+					}
+				} elseif (preg_match('/^p(\d+)$/', $part, $m) && (int)$m[1] > 0) {
+					foreach ($this->db->query("SELECT p.product_id, p.date_modified FROM `{$p}product` p WHERE " . $active . " ORDER BY p.product_id LIMIT " . (((int)$m[1] - 1) * $per) . ", " . $per)->rows as $r) {
+						$mod = substr((string)$r['date_modified'], 0, 10);
+						$body[] = '<url><loc>' . htmlspecialchars(str_replace('&amp;', '&', $this->url->link('product/product', 'product_id=' . (int)$r['product_id'])), ENT_XML1, 'UTF-8') . '</loc>' . ($mod > '2000-01-01' ? '<lastmod>' . $mod . '</lastmod>' : '') . '</url>';
+					}
+				}
+
+				$xml = '<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . implode('', $body) . '</urlset>';
+			}
+
+			$this->vmCacheSet($ck, $xml);
+		}
+
+		$this->response->addHeader('Content-Type: application/xml; charset=utf-8');
+		$this->response->addHeader('X-Robots-Tag: noindex');
+		$this->response->setOutput($xml);
+	}
+
+	// pages Google should not index (but may follow): search results, filter combinations, sorting, cart, account
+	private function noindex() {
+		$route = isset($this->request->get['route']) ? (string)$this->request->get['route'] : '';
+		$g = $this->request->get;
+
+		if (preg_match('#^(product/search|product/compare|checkout/|account/|extension/module/vm_theme/catalog|information/contact|affiliate/)#', $route)) {
+			return true;
+		}
+
+		foreach (array('sort', 'order', 'limit', 'filter', 'mf', 'st', 'pmin', 'pmax', 'a', 'car', 'year', 'gen', 'eng', 'cat') as $k) {
+			if (isset($g[$k]) && $g[$k] !== '') {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	// event: catalog/model/catalog/product/getProduct/after — a live meta description on the product page
+	// (price, stock) instead of the one-size text from the import, so Google shows something worth clicking
+	public function productMeta(&$route, &$args, &$output) {
+		if (!is_array($output) || empty($output['product_id']) || !$this->active()
+			|| !isset($this->request->get['route'], $this->request->get['product_id']) || $this->request->get['route'] !== 'product/product'
+			|| (int)$this->request->get['product_id'] !== (int)$output['product_id']) {
+			return;
+		}
+
+		$meta = trim(html_entity_decode((string)$output['meta_description'], ENT_QUOTES, 'UTF-8'));
+
+		if ($meta !== '' && !preg_match('/(ціна, наявність, доставка по Україні|підбір за авто, наявність і доставка по Україні)\.?$/u', $meta)) {
+			return; // written by hand: keep
+		}
+
+		$t = $this->texts();
+		$unit = (float)$output['special'] ? (float)$output['special'] : (float)$output['price'];
+		$price = $this->currency->format($this->tax->calculate($unit, $output['tax_class_id'], $this->config->get('config_tax')), $this->config->get('config_currency'), '', false);
+		$name = html_entity_decode($output['name'], ENT_QUOTES, 'UTF-8');
+		$text = sprintf($t['text_meta_product'], $name, number_format((float)$price, 0, '.', ' '), (int)$output['quantity'] > 0 ? $t['text_meta_in'] : $t['text_meta_order']);
+		$output['meta_description'] = htmlspecialchars(mb_substr($text, 0, 300, 'UTF-8'), ENT_QUOTES, 'UTF-8');
 	}
 }

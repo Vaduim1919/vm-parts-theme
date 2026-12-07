@@ -118,6 +118,12 @@ class ControllerExtensionModuleVmTheme extends Controller {
 			}
 		}
 
+		$data['seo'] = $this->seoStatus();
+		$data['seo_fill_url'] = str_replace('&amp;', '&', $this->link('seoFill'));
+		$data['seo_robots_url'] = str_replace('&amp;', '&', $this->link('seoRobots'));
+		$data['seo_rewrite_url'] = str_replace('&amp;', '&', $this->link('seoRewrite'));
+		$data['seo_settings_url'] = str_replace('&amp;', '&', $this->url->link('setting/setting', 'user_token=' . $this->session->data['user_token'], true));
+
 		$data['tg_token_set'] = (string)$this->config->get('module_vm_theme_tg_token') !== '';
 		$data['leads'] = array();
 		$data['leads_new'] = 0;
@@ -260,6 +266,173 @@ class ControllerExtensionModuleVmTheme extends Controller {
 	}
 
 	// Switch the store to the vm_parts directory, remembering what was there before
+	// ---------- SEO tab: friendly URLs, sitemap, robots.txt ----------
+
+	private function seoRoot() {
+		return rtrim(dirname(DIR_APPLICATION), '/\\') . '/';
+	}
+
+	private function seoHasRewrite() {
+		$f = $this->seoRoot() . '.htaccess';
+
+		return is_file($f) && preg_match('/^\s*RewriteRule\s+\^\(\[\^\?\]\*\)\s+index\.php\?_route_=/mi', (string)file_get_contents($f));
+	}
+
+	private function seoSitemapUrl() {
+		$base = defined('HTTPS_CATALOG') && HTTPS_CATALOG ? HTTPS_CATALOG : HTTP_CATALOG;
+
+		return rtrim($base, '/') . '/index.php?route=extension/module/vm_theme/sitemap';
+	}
+
+	private function seoStatus() {
+		$p = DB_PREFIX;
+		$langs = (int)$this->db->query("SELECT COUNT(*) AS n FROM `{$p}language` WHERE status = '1'")->row['n'];
+		$missing = array();
+
+		foreach (array('product' => 'product', 'category' => 'category', 'manufacturer' => 'manufacturer', 'information' => 'information') as $k => $t) {
+			$total = (int)$this->db->query("SELECT COUNT(*) AS n FROM `{$p}" . $t . "`")->row['n'];
+			$have = (int)$this->db->query("SELECT COUNT(DISTINCT query) AS n FROM `{$p}seo_url` WHERE store_id = '0' AND query LIKE '" . $k . "\\_id=%' AND keyword <> ''")->row['n'];
+			$missing[$k] = max(0, $total - $have);
+		}
+
+		$robots = $this->seoRoot() . 'robots.txt';
+
+		return array(
+			'seo_on'      => (bool)$this->config->get('config_seo_url'),
+			'rewrite'     => $this->seoHasRewrite(),
+			'missing'     => $missing,
+			'langs'       => $langs,
+			'sitemap'     => $this->seoSitemapUrl(),
+			'robots_has'  => is_file($robots) && stripos((string)file_get_contents($robots), 'sitemap:') !== false,
+			'robots_ok'   => is_file($robots) ? is_writable($robots) : is_writable($this->seoRoot())
+		);
+	}
+
+	private static function slug($text) {
+		$map = array('а'=>'a','б'=>'b','в'=>'v','г'=>'h','ґ'=>'g','д'=>'d','е'=>'e','є'=>'ie','ж'=>'zh','з'=>'z','и'=>'y','і'=>'i','ї'=>'i','й'=>'i','к'=>'k','л'=>'l','м'=>'m','н'=>'n','о'=>'o','п'=>'p','р'=>'r','с'=>'s','т'=>'t','у'=>'u','ф'=>'f','х'=>'kh','ц'=>'ts','ч'=>'ch','ш'=>'sh','щ'=>'shch','ь'=>'','ю'=>'iu','я'=>'ia','ы'=>'y','э'=>'e','ё'=>'e','ъ'=>'',"'"=>'','’'=>'');
+		$text = strtr(mb_strtolower(html_entity_decode((string)$text, ENT_QUOTES, 'UTF-8'), 'UTF-8'), $map);
+
+		return trim(preg_replace('/[^a-z0-9]+/', '-', $text), '-');
+	}
+
+	private function seoJson($a) {
+		$this->response->addHeader('Content-Type: application/json');
+		$this->response->setOutput(json_encode($a, JSON_UNESCAPED_UNICODE));
+	}
+
+	// create keywords only where none exist (never changes an existing URL); 3000 per call, the page repeats
+	public function seoFill() {
+		$this->load->language($this->route);
+
+		if (!$this->user->hasPermission('modify', $this->route)) {
+			return $this->seoJson(array('error' => $this->language->get('error_permission')));
+		}
+
+		$p = DB_PREFIX;
+		$left = 3000;
+		$made = 0;
+		$langs = $this->db->query("SELECT language_id FROM `{$p}language` WHERE status = '1' ORDER BY sort_order, language_id")->rows;
+		$first = $langs ? (int)$langs[0]['language_id'] : (int)$this->config->get('config_language_id');
+		$types = array(
+			'product'      => "SELECT t.product_id AS id, pd.name, t.model AS extra FROM `{$p}product` t LEFT JOIN `{$p}product_description` pd ON (pd.product_id = t.product_id AND pd.language_id = '" . $first . "')",
+			'category'     => "SELECT t.category_id AS id, cd.name, '' AS extra FROM `{$p}category` t LEFT JOIN `{$p}category_description` cd ON (cd.category_id = t.category_id AND cd.language_id = '" . $first . "')",
+			'manufacturer' => "SELECT t.manufacturer_id AS id, t.name, '' AS extra FROM `{$p}manufacturer` t",
+			'information'  => "SELECT t.information_id AS id, d.title AS name, '' AS extra FROM `{$p}information` t LEFT JOIN `{$p}information_description` d ON (d.information_id = t.information_id AND d.language_id = '" . $first . "')"
+		);
+
+		foreach ($types as $k => $sql) {
+			if ($left <= 0) {
+				break;
+			}
+
+			foreach ($langs as $li => $l) {
+				$lid = (int)$l['language_id'];
+				$rows = $this->db->query($sql . " WHERE t." . $k . "_id NOT IN (SELECT CAST(SUBSTRING(query, " . (strlen($k) + 5) . ") AS UNSIGNED) FROM `{$p}seo_url` WHERE store_id = '0' AND language_id = '" . $lid . "' AND query LIKE '" . $k . "\\_id=%') LIMIT " . (int)$left)->rows;
+
+				foreach ($rows as $r) {
+					$name = self::slug($r['name']);
+					$extra = self::slug($r['extra']);
+
+					if ($extra !== '' && strpos($name, $extra) === false) {
+						$name .= '-' . $extra;
+					}
+
+					$base = rtrim(substr($name !== '' ? $name : $k . '-' . $r['id'], 0, 90), '-') . ($li ? '-' . $lid : '');
+					$kw = $base;
+					$i = 2;
+
+					while ($this->db->query("SELECT 1 FROM `{$p}seo_url` WHERE keyword = '" . $this->db->escape($kw) . "' AND store_id = '0' LIMIT 1")->num_rows) {
+						$kw = $base . '-' . ($i < 3 ? (int)$r['id'] : $i);
+						$i++;
+					}
+
+					$this->db->query("INSERT INTO `{$p}seo_url` SET store_id = '0', language_id = '" . $lid . "', query = '" . $k . "_id=" . (int)$r['id'] . "', keyword = '" . $this->db->escape($kw) . "'");
+					$made++;
+					$left--;
+				}
+			}
+		}
+
+		$st = $this->seoStatus();
+
+		return $this->seoJson(array('made' => $made, 'done' => $left > 0, 'missing' => $st['missing']));
+	}
+
+	// add "Sitemap: ..." to robots.txt (backup kept as robots.txt.vm-backup)
+	public function seoRobots() {
+		$this->load->language($this->route);
+
+		if (!$this->user->hasPermission('modify', $this->route)) {
+			return $this->seoJson(array('error' => $this->language->get('error_permission')));
+		}
+
+		$f = $this->seoRoot() . 'robots.txt';
+		$old = is_file($f) ? (string)file_get_contents($f) : "User-agent: *\n";
+
+		if (stripos($old, 'sitemap:') === false) {
+			if (is_file($f)) {
+				@copy($f, $f . '.vm-backup');
+			}
+
+			if (@file_put_contents($f, rtrim($old) . "\n\nSitemap: " . $this->seoSitemapUrl() . "\n") === false) {
+				return $this->seoJson(array('error' => $this->language->get('error_seo_write')));
+			}
+		}
+
+		return $this->seoJson(array('ok' => 1));
+	}
+
+	// add OpenCart's friendly-URL rewrite rules to .htaccess if they are missing (backup kept as .htaccess.vm-backup)
+	public function seoRewrite() {
+		$this->load->language($this->route);
+
+		if (!$this->user->hasPermission('modify', $this->route)) {
+			return $this->seoJson(array('error' => $this->language->get('error_permission')));
+		}
+
+		if (!$this->seoHasRewrite()) {
+			$f = $this->seoRoot() . '.htaccess';
+			$old = is_file($f) ? (string)file_get_contents($f) : '';
+
+			if (is_file($f)) {
+				@copy($f, $f . '.vm-backup');
+			}
+
+			$block = "\n# VM Parts: friendly URLs (OpenCart)\n<IfModule mod_rewrite.c>\nRewriteEngine On\nRewriteBase /\n"
+				. "RewriteRule ^sitemap\\.xml$ index.php?route=extension/module/vm_theme/sitemap [L,QSA]\n"
+				. "RewriteRule ^system/storage/(.*) index.php?route=error/not_found [L]\n"
+				. "RewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\n"
+				. "RewriteCond %{REQUEST_URI} !.*\\.(ico|gif|jpg|jpeg|png|webp|svg|js|css|map|woff2?)$\n"
+				. "RewriteRule ^([^?]*) index.php?_route_=$1 [L,QSA]\n</IfModule>\n";
+
+			if (@file_put_contents($f, rtrim($old) . "\n" . $block) === false) {
+				return $this->seoJson(array('error' => $this->language->get('error_seo_write')));
+			}
+		}
+
+		return $this->seoJson(array('ok' => 1));
+	}
+
 	// mark a lead (VIN request / 1-click order) handled or not
 	public function leadDone() {
 		$this->load->language($this->route);
@@ -443,6 +616,9 @@ class ControllerExtensionModuleVmTheme extends Controller {
 		$this->model_setting_event->deleteEventByCode('vm_theme');
 		$this->model_setting_event->addEvent('vm_theme', 'catalog/view/*/before', 'extension/module/vm_theme/view', 1, 501);
 		$this->model_setting_event->addEvent('vm_theme', 'catalog/controller/*/before', 'extension/module/vm_theme/secure', 1, 0);
+		$this->model_setting_event->addEvent('vm_theme', 'catalog/model/catalog/product/getProducts/before', 'extension/module/vm_theme/searchProducts', 1, 0);
+		$this->model_setting_event->addEvent('vm_theme', 'catalog/model/catalog/product/getTotalProducts/before', 'extension/module/vm_theme/searchTotal', 1, 0);
+		$this->model_setting_event->addEvent('vm_theme', 'catalog/model/catalog/product/getProduct/after', 'extension/module/vm_theme/productMeta', 1, 0);
 
 		if (!$this->config->has('module_vm_theme_update_url')) {
 			$this->saveValue('module_vm_theme_update_url', self::DEFAULT_UPDATE_URL);
@@ -587,6 +763,9 @@ class ControllerExtensionModuleVmTheme extends Controller {
 		// 501: right after the core theme event (500), before the language event (998)
 		$this->model_setting_event->addEvent('vm_theme', 'catalog/view/*/before', 'extension/module/vm_theme/view', 1, 501);
 		$this->model_setting_event->addEvent('vm_theme', 'catalog/controller/*/before', 'extension/module/vm_theme/secure', 1, 0);
+		$this->model_setting_event->addEvent('vm_theme', 'catalog/model/catalog/product/getProducts/before', 'extension/module/vm_theme/searchProducts', 1, 0);
+		$this->model_setting_event->addEvent('vm_theme', 'catalog/model/catalog/product/getTotalProducts/before', 'extension/module/vm_theme/searchTotal', 1, 0);
+		$this->model_setting_event->addEvent('vm_theme', 'catalog/model/catalog/product/getProduct/after', 'extension/module/vm_theme/productMeta', 1, 0);
 
 		$head = '';
 		$seed = DIR_APPLICATION . 'controller/extension/module/vm_theme_head.txt';

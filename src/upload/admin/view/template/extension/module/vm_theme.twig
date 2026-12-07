@@ -61,6 +61,7 @@
             <li><a href="#tab-home" data-toggle="tab">{{ tab_home }}</a></li>
             <li><a href="#tab-blocks" data-toggle="tab">{{ tab_blocks }}</a></li>
             <li><a href="#tab-texts" data-toggle="tab">{{ tab_texts }}</a></li>
+            <li><a href="#tab-seo" data-toggle="tab">{{ tab_seo }}</a></li>
             <li><a href="#tab-leads" data-toggle="tab">{{ tab_leads }}{% if leads_new %} <span class="label label-danger" id="leads-badge">{{ leads_new }}</span>{% endif %}</a></li>
             <li><a href="#tab-code" data-toggle="tab">{{ tab_code }}</a></li>
             <li><a href="#tab-update" data-toggle="tab">{{ tab_update }} <span class="label label-default">{{ version }}</span></a></li>
@@ -186,6 +187,21 @@
                 {% endfor %}
               </div>
             </div>
+            <div class="tab-pane" id="tab-seo">
+              <p class="help-block">{{ help_seo }}</p>
+              <table class="table table-bordered" id="seo-table" style="max-width:900px">
+                <tr><td style="width:40%"><b>{{ text_seo_sitemap }}</b></td><td><a href="{{ seo.sitemap }}" target="_blank">{{ seo.sitemap }}</a><p class="help-block">{{ help_seo_sitemap }}</p></td></tr>
+                <tr><td><b>robots.txt</b></td><td>{% if seo.robots_has %}<span class="text-success"><i class="fa fa-check"></i> {{ text_seo_robots_ok }}</span>{% else %}<span class="text-warning">{{ text_seo_robots_no }}</span> {% if seo.robots_ok %}<button type="button" class="btn btn-sm btn-primary seo-act" data-url="{{ seo_robots_url }}">{{ button_seo_robots }}</button>{% endif %}{% endif %}</td></tr>
+                <tr><td><b>{{ text_seo_keywords }}</b></td><td>
+                  {% set miss = seo.missing.product + seo.missing.category + seo.missing.manufacturer + seo.missing.information %}
+                  <span id="seo-missing">{% if miss %}{{ text_seo_missing|format(seo.missing.product, seo.missing.category, seo.missing.manufacturer) }}{% else %}<span class="text-success"><i class="fa fa-check"></i> {{ text_seo_all }}</span>{% endif %}</span>
+                  {% if miss %} <button type="button" class="btn btn-sm btn-primary" id="seo-fill">{{ button_seo_fill }}</button>{% endif %}
+                  <p class="help-block">{{ help_seo_keywords }}</p></td></tr>
+                <tr><td><b>.htaccess</b></td><td>{% if seo.rewrite %}<span class="text-success"><i class="fa fa-check"></i> {{ text_seo_rewrite_ok }}</span>{% else %}<span class="text-warning">{{ text_seo_rewrite_no }}</span> <button type="button" class="btn btn-sm btn-primary seo-act" data-url="{{ seo_rewrite_url }}">{{ button_seo_rewrite }}</button>{% endif %}</td></tr>
+                <tr><td><b>{{ text_seo_switch }}</b></td><td>{% if seo.seo_on %}<span class="text-success"><i class="fa fa-check"></i> {{ text_seo_on }}</span>{% else %}<span class="text-warning">{{ text_seo_off }}</span> <a href="{{ seo_settings_url }}" target="_blank">{{ text_seo_where }}</a>{% endif %}</td></tr>
+              </table>
+              <div id="seo-msg"></div>
+            </div>
             <div class="tab-pane" id="tab-leads">
               <p class="help-block">{{ help_leads }}</p>
               <div class="form-group"><label class="col-sm-3 control-label" for="i-tgt">{{ entry_tg_token }}</label><div class="col-sm-9"><input id="i-tgt" type="password" name="module_vm_theme_tg_token" value="" class="form-control" autocomplete="new-password" placeholder="{% if tg_token_set %}{{ text_tg_token_saved }}{% else %}123456789:AA...{% endif %}"><p class="help-block">{{ help_tg_token }}</p></div></div>
@@ -274,6 +290,21 @@ $(document).on('input', '#vm-tx-find', vmTxFilter);
 $(document).on('change', '#vm-tx-edited', vmTxFilter);
 </script>
 <script>
+$('.seo-act').on('click', function () {
+  var b = $(this).prop('disabled', true);
+  $.post(b.data('url'), {}, function (r) { if (r.ok) { location.hash = 'tab-seo'; location.reload(); } else { $('#seo-msg').html('<div class="alert alert-danger"></div>').find('div').text(r.error || 'Error'); b.prop('disabled', false); } }, 'json');
+});
+$('#seo-fill').on('click', function () {
+  var b = $(this).prop('disabled', true), total = 0;
+  (function step() {
+    $.post('{{ seo_fill_url }}', {}, function (r) {
+      if (r.error) { $('#seo-msg').html('<div class="alert alert-danger"></div>').find('div').text(r.error); b.prop('disabled', false); return; }
+      total += r.made; $('#seo-missing').text('+' + total + ' … ' + (r.missing.product + r.missing.category + r.missing.manufacturer + r.missing.information));
+      if (!r.done && r.made > 0) { step(); } else { location.hash = 'tab-seo'; location.reload(); }
+    }, 'json').fail(function () { b.prop('disabled', false); });
+  })();
+});
+if (location.hash === '#tab-seo') { $('a[href="#tab-seo"]').tab('show'); }
 $('#leads-table').on('change', '.lead-done', function () {
   var c = this, tr = $(c).closest('tr');
   $.post('{{ lead_done_url }}', {lead_id: $(c).data('id'), done: c.checked ? 1 : 0}, function (r) {
