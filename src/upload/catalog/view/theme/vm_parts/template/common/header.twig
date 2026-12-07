@@ -9,6 +9,14 @@
 {% if description %}<meta name="description" content="{{ description }}" />{% endif %}
 {% if keywords %}<meta name="keywords" content="{{ keywords }}" />{% endif %}
 {% if vm_noindex %}<meta name="robots" content="noindex, follow" />{% endif %}
+{% if vm_og %}<meta property="og:type" content="{{ vm_og.type }}" />
+<meta property="og:title" content="{{ vm_og.title }}" />
+{% if vm_og.desc %}<meta property="og:description" content="{{ vm_og.desc }}" />{% endif %}
+<meta property="og:url" content="{{ vm_og.url }}" />
+{% if vm_og.image %}<meta property="og:image" content="{{ vm_og.image }}" />{% endif %}
+<meta property="og:site_name" content="{{ vm_og.site }}" />
+<meta property="og:locale" content="uk_UA" />{% endif %}
+{% if vm_home_ld %}<script type="application/ld+json">{{ vm_home_ld }}</script>{% endif %}
 <script src="{{ vm_jquery }}" type="text/javascript"></script>
 <link href="catalog/view/javascript/bootstrap/css/bootstrap.min.css" rel="stylesheet" media="screen" />
 <script src="catalog/view/javascript/bootstrap/js/bootstrap.min.js" type="text/javascript"></script>

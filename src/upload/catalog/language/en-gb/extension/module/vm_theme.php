@@ -264,3 +264,4 @@ $_['text_vin_where'] = 'Where to find the VIN: on the registration certificate, 
 $_['text_meta_product'] = '%1$s — %2$s UAH, %3$s. Originals and alternatives, free VIN lookup, delivery across Ukraine.';
 $_['text_meta_in'] = 'in stock';
 $_['text_meta_order'] = 'on order, 1–2 days';
+$_['text_home_meta'] = 'Car parts in Vinnytsia with delivery across Ukraine: tens of thousands of parts in stock and on order. Lookup by car and VIN, originals and alternatives.';

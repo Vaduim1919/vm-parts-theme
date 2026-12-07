@@ -255,6 +255,7 @@ class ControllerExtensionModuleVmTheme extends Controller {
 		switch ($route) {
 			case 'common/header':
 				$data['vm_noindex'] = $this->noindex();
+				$this->headSeo($data);
 				$this->forceHttps();
 				$data['vm_home'] = $this->url->link('common/home');
 				$data['vm_vin_url'] = $this->url->link('extension/module/vm_theme/vin');
@@ -3813,6 +3814,69 @@ class ControllerExtensionModuleVmTheme extends Controller {
 
 	private static $searchDone = false;
 
+	// Open Graph tags for every page (link previews in Viber/Telegram/Facebook), a home meta description when
+	// the store has none, and Organization + WebSite (site search) markup on the home page
+	private static $ogImage = '';
+
+	private function headSeo(&$data) {
+		$t = $this->texts();
+		$route = isset($this->request->get['route']) ? (string)$this->request->get['route'] : 'common/home';
+		$home = $route === '' || $route === 'common/home';
+		$base = $this->isSecure() ? HTTPS_SERVER : HTTP_SERVER;
+		$name = html_entity_decode((string)$this->config->get('config_name'), ENT_QUOTES, 'UTF-8');
+
+		if ($home && trim((string)$data['description']) === '') {
+			$data['description'] = htmlspecialchars($t['text_home_meta'], ENT_QUOTES, 'UTF-8');
+		}
+
+		$url = '';
+
+		foreach ($this->document->getLinks() as $l) {
+			if ($l['rel'] === 'canonical') {
+				$url = $l['href'];
+			}
+		}
+
+		if ($url === '') {
+			$url = $home ? $base : $base . ltrim((string)$this->request->server['REQUEST_URI'], '/');
+		}
+
+		$logo = is_file(DIR_IMAGE . $this->config->get('config_logo')) ? $base . 'image/' . $this->config->get('config_logo') : '';
+		$img = self::$ogImage !== '' ? self::$ogImage : $logo;
+		$data['vm_og'] = array(
+			'type'  => self::$ogImage !== '' ? 'product' : 'website',
+			'title' => $data['title'],
+			'desc'  => $data['description'],
+			'url'   => htmlspecialchars(str_replace('&amp;', '&', $url), ENT_QUOTES, 'UTF-8'),
+			'image' => htmlspecialchars($img, ENT_QUOTES, 'UTF-8'),
+			'site'  => htmlspecialchars($name, ENT_QUOTES, 'UTF-8')
+		);
+		$data['vm_home_ld'] = '';
+
+		if ($home) {
+			$org = array('@context' => 'https://schema.org', '@type' => 'AutoPartsStore', 'name' => $name, 'url' => $base);
+
+			if ($logo) {
+				$org['logo'] = $logo;
+				$org['image'] = $logo;
+			}
+
+			if ($this->config->get('config_telephone')) {
+				$org['telephone'] = (string)$this->config->get('config_telephone');
+			}
+
+			$addr = trim(strip_tags(html_entity_decode((string)$this->config->get('config_address'), ENT_QUOTES, 'UTF-8')));
+
+			if ($addr !== '') {
+				$org['address'] = array('@type' => 'PostalAddress', 'streetAddress' => preg_replace('/\s+/u', ' ', $addr), 'addressCountry' => 'UA');
+			}
+
+			$site = array('@context' => 'https://schema.org', '@type' => 'WebSite', 'name' => $name, 'url' => $base,
+				'potentialAction' => array('@type' => 'SearchAction', 'target' => str_replace(array('&amp;', 'QQQ'), array('&', '{search_term_string}'), $this->url->link('product/search', 'search=QQQ')), 'query-input' => 'required name=search_term_string'));
+			$data['vm_home_ld'] = str_replace(array('<', '>'), array('<', '>'), json_encode(array($org, $site), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+		}
+	}
+
 	// ================================================================ Google (1.9.1)
 
 	// XML sitemap: index.php?route=extension/module/vm_theme/sitemap is the index, &part=... the files.
@@ -3919,6 +3983,10 @@ class ControllerExtensionModuleVmTheme extends Controller {
 			|| !isset($this->request->get['route'], $this->request->get['product_id']) || $this->request->get['route'] !== 'product/product'
 			|| (int)$this->request->get['product_id'] !== (int)$output['product_id']) {
 			return;
+		}
+
+		if (!empty($output['image']) && is_file(DIR_IMAGE . $output['image'])) {
+			self::$ogImage = ($this->isSecure() ? HTTPS_SERVER : HTTP_SERVER) . 'image/' . str_replace(' ', '%20', $output['image']);
 		}
 
 		$meta = trim(html_entity_decode((string)$output['meta_description'], ENT_QUOTES, 'UTF-8'));

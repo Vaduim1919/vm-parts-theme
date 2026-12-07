@@ -14,7 +14,7 @@
     {% set class = 'col-sm-12' %}
     {% endif %}
     <div id="content" class="{{ class }} vm-content">{{ content_top }}
-      <h2>{{ heading_title }}</h2>
+      <h1 class="vm-page-h1">{{ heading_title }}</h1>
       {% if vm_car_page %}
       {{ vm_car_page.bar }}
       <p class="vm-car-found">{{ vm_t.text_car_found|format(vm_car_page.total, vm_car_page.label) }}</p>
