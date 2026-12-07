@@ -3458,7 +3458,7 @@ class ControllerExtensionModuleVmTheme extends Controller {
 		$img = array();
 
 		if ($p['image'] && is_file(DIR_IMAGE . $p['image'])) {
-			$img[] = ($this->isSecure() ? HTTPS_SERVER : HTTP_SERVER) . 'image/' . str_replace(' ', '%20', $p['image']);
+			$img[] = ($this->isSecure() ? HTTPS_SERVER : HTTP_SERVER) . 'image/' . self::urlPath($p['image']);
 		}
 
 		$desc = self::clip($p['meta_description'] !== '' ? $p['meta_description'] : $p['description'], 300);
@@ -3818,6 +3818,11 @@ class ControllerExtensionModuleVmTheme extends Controller {
 	// the store has none, and Organization + WebSite (site search) markup on the home page
 	private static $ogImage = '';
 
+	// image paths with spaces, brackets or Cyrillic letters, encoded segment by segment for a valid URL
+	private static function urlPath($path) {
+		return implode('/', array_map('rawurlencode', explode('/', (string)$path)));
+	}
+
 	private function headSeo(&$data) {
 		$t = $this->texts();
 		$route = isset($this->request->get['route']) ? (string)$this->request->get['route'] : 'common/home';
@@ -3841,7 +3846,7 @@ class ControllerExtensionModuleVmTheme extends Controller {
 			$url = $home ? $base : $base . ltrim((string)$this->request->server['REQUEST_URI'], '/');
 		}
 
-		$logo = is_file(DIR_IMAGE . $this->config->get('config_logo')) ? $base . 'image/' . $this->config->get('config_logo') : '';
+		$logo = is_file(DIR_IMAGE . $this->config->get('config_logo')) ? $base . 'image/' . self::urlPath($this->config->get('config_logo')) : '';
 		$img = self::$ogImage !== '' ? self::$ogImage : $logo;
 		$data['vm_og'] = array(
 			'type'  => self::$ogImage !== '' ? 'product' : 'website',
@@ -3986,7 +3991,7 @@ class ControllerExtensionModuleVmTheme extends Controller {
 		}
 
 		if (!empty($output['image']) && is_file(DIR_IMAGE . $output['image'])) {
-			self::$ogImage = ($this->isSecure() ? HTTPS_SERVER : HTTP_SERVER) . 'image/' . str_replace(' ', '%20', $output['image']);
+			self::$ogImage = ($this->isSecure() ? HTTPS_SERVER : HTTP_SERVER) . 'image/' . self::urlPath($output['image']);
 		}
 
 		$meta = trim(html_entity_decode((string)$output['meta_description'], ENT_QUOTES, 'UTF-8'));
