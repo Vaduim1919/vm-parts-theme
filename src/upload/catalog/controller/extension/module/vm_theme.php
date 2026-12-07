@@ -1064,7 +1064,7 @@ class ControllerExtensionModuleVmTheme extends Controller {
 	private function crosses($id, $node, $model) {
 		$out = array('ids' => array(), 'via' => array(), 'more' => 0, 'min' => null);
 		$id = (int)$id;
-		$cache_key = 'vm_cross2.' . $id . '.' . (int)$this->config->get('config_store_id');
+		$cache_key = 'vm_cross3.' . $id . '.' . (int)$this->config->get('config_store_id');
 		$hit = $this->vmCacheGet($cache_key);
 
 		if (is_array($hit) && isset($hit['ids'])) {
@@ -1232,11 +1232,10 @@ class ControllerExtensionModuleVmTheme extends Controller {
 			$ok = false;
 
 			if ($o) {
-				if ($me['n'] !== '' && $o['n'] !== '') {
-					$ok = $me['n'] === $o['n'];
-				} else {
-					$ok = ($me['c'] && array_intersect_key($me['c'], $o['c'])) || ($me['w'] !== '' && $me['w'] === $o['w']);
-				}
+				// same supplier node, a shared subcategory or the same leading word: any one is enough
+				$ok = ($me['n'] !== '' && $me['n'] === $o['n'])
+					|| ($me['c'] && array_intersect_key($me['c'], $o['c']))
+					|| ($me['w'] !== '' && $me['w'] === $o['w']);
 			}
 
 			if (!$ok) {
